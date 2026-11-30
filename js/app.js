@@ -66,6 +66,7 @@
   let chatConv         = 'group';   // conversazione aperta: 'group' oppure l'id dell'utente
   let chatReads        = {};        // ultima lettura per conversazione (DB)
   const chatDrafts     = {};        // testo non ancora inviato per conversazione
+  const chatReply      = {};        // messaggio a cui si sta rispondendo, per conversazione (id)
 
   let work             = {};  // pratica_id -> riga practice_work (stato/nota correnti)
   let stats            = [];  // righe check_stats(): controllate per collega/stato
@@ -2638,6 +2639,87 @@
     return c ? UI.colleagueHex(c.color_idx || 0) : '#868e96';
   }
   const ucStyle = id => `style="--uc:${userColor(id)}"`;
+  // Persone citabili con @ (utenti approvati, io escluso)
+  const chatMentionable = () => users.filter(u => u.status === 'approved' && u.id !== session.user.id && (u.full_name || u.email));
+  const nameRe = u => String(chatName(u)).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Regex che trova @Nome Cognome (le persone con nome piu' lungo hanno la precedenza)
+  function mentionRe() {
+    const list = chatMentionable().sort((a, b) => chatName(b).length - chatName(a).length);
+    if (!list.length) return null;
+    return new RegExp('(^|[^\\p{L}\\d])@(' + list.map(nameRe).join('|') + ')(?![\\p{L}\\d])', 'giu');
+  }
+  const mentionedIds = body => {
+    const re = mentionRe(); if (!re) return [];
+    const ids = new Set();
+    for (const m of String(body).matchAll(re)) {
+      const u = chatMentionable().find(x => chatName(x).toLowerCase() === m[2].toLowerCase());
+      if (u) ids.add(u.id);
+    }
+    return [...ids];
+  };
+  // Testo del messaggio con le @citazioni evidenziate (la mia in rilievo)
+  function chatBodyHtml(body) {
+    const re = mentionRe(); const me = session.user.id;
+    const text = String(body); if (!re) return esc(text);
+    let out = '', i = 0;
+    for (const m of text.matchAll(re)) {
+      const at = m.index + m[1].length;
+      const u = chatMentionable().find(x => chatName(x).toLowerCase() === m[2].toLowerCase());
+      out += esc(text.slice(i, at)) + `<span class="ec-mention" ${u ? ucStyle(u.id) : ''}>@${esc(m[2])}</span>`;
+      i = at + 1 + m[2].length;
+    }
+    return out + esc(text.slice(i));
+  }
+  const chatSnippet = m => String(m.body).replace(/\s+/g, ' ').slice(0, 90);
+  const replyQuote = (m, bar) => {
+    const orig = m && chatMessages.find(x => x.id === m);
+    if (!orig) return '';
+    const who = orig.author_id === session.user.id ? 'Tu' : chatName(orig.author);
+    return `<div class="ec-reply-q ec-uc-bubble-q" ${ucStyle(orig.author_id)} ${bar ? '' : `onclick="App.chatJump('${orig.id}')"`}>
+      <div class="ec-reply-q-name">${esc(who)}</div><div class="ec-reply-q-text">${esc(chatSnippet(orig))}</div></div>`;
+  };
+  function chatJump(id) {
+    const el = document.querySelector(`[data-mid="${CSS.escape(id)}"]`);
+    if (!el) return UI.toast('Messaggio non più disponibile', 'info');
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('ec-row-flash'); setTimeout(() => el.classList.remove('ec-row-flash'), 2200);
+  }
+  function chatReplyTo(id) {
+    chatReply[chatConv] = id;
+    renderChat(); $('chat-input')?.focus();
+  }
+  function chatReplyCancel() { delete chatReply[chatConv]; renderChat(); $('chat-input')?.focus(); }
+
+  // Menu @: suggerisce i nomi mentre si scrive "@..." (solo nel gruppo)
+  let mentionSel = 0, mentionList = [];
+  function mentionQuery(input) {
+    const pos = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const m = /(^|\s)@([\p{L}.'-]*(?: [\p{L}.'-]*)?)$/u.exec(input.value.slice(0, pos));
+    return m ? { q: m[2], start: pos - m[2].length - 1, pos } : null;
+  }
+  function mentionClose() { const b = $('chat-mention'); if (b) { b.style.display = 'none'; b.innerHTML = ''; } mentionList = []; }
+  function mentionUpdate(input) {
+    const box = $('chat-mention'); if (!box) return;
+    const mq = chatConv === 'group' ? mentionQuery(input) : null;
+    if (!mq) return mentionClose();
+    const q = mq.q.toLowerCase();
+    mentionList = chatMentionable().filter(u => { const n = chatName(u).toLowerCase(); return !q || n.split(/\s+/).some(w => w.startsWith(q)) || n.startsWith(q); })
+      .sort((a, b) => chatName(a).localeCompare(chatName(b), 'it')).slice(0, 6);
+    if (!mentionList.length) return mentionClose();
+    mentionSel = Math.min(mentionSel, mentionList.length - 1);
+    box.innerHTML = mentionList.map((u, i) => `<button type="button" class="ec-mention-item${i === mentionSel ? ' is-sel' : ''}" data-i="${i}" onmousedown="event.preventDefault();App.chatMentionPick(${i})">
+      <span class="avatar avatar-xs ec-uc-av" ${ucStyle(u.id)}>${esc(UI.initialsAvatar(chatName(u)))}</span>${esc(chatName(u))}</button>`).join('');
+    box.style.display = '';
+  }
+  function chatMentionPick(i) {
+    const input = $('chat-input'), u = mentionList[i]; if (!input || !u) return;
+    const mq = mentionQuery(input); if (!mq) return;
+    const ins = '@' + chatName(u) + ' ';
+    input.value = input.value.slice(0, mq.start) + ins + input.value.slice(mq.pos);
+    const c = mq.start + ins.length; input.setSelectionRange(c, c);
+    chatDrafts[chatConv] = input.value; mentionClose(); input.focus();
+  }
+
   function renderChat(opts = {}) {
     const el = $('chat-content');
     if (!el) return;
@@ -2676,13 +2758,15 @@
       const mine = m.author_id === me;
       const showAuthor = !mine && chatConv === 'group';
       return `
-      <div class="ec-chat-row ${mine ? 'ec-chat-row--mine' : ''}">
+      <div class="ec-chat-row ${mine ? 'ec-chat-row--mine' : ''}" data-mid="${esc(m.id)}">
         ${showAuthor ? `<span class="avatar avatar-xs ec-uc-av ec-chat-avatar" ${ucStyle(m.author_id)}>${esc(UI.initialsAvatar(chatName(m.author)))}</span>` : ''}
         <div class="ec-chat-bubble ec-uc-bubble ${mine ? 'ec-chat-bubble--mine' : ''}" ${ucStyle(m.author_id)}>
           ${showAuthor ? `<div class="ec-chat-author ec-uc-name">${esc(chatName(m.author))}</div>` : ''}
-          <div class="ec-chat-body">${esc(m.body)}</div>
+          ${m.reply_to ? (replyQuote(m.reply_to) || '<div class="ec-reply-q ec-reply-q--gone">Messaggio non più disponibile</div>') : ''}
+          <div class="ec-chat-body">${chatBodyHtml(m.body)}</div>
           <div class="ec-chat-time">${UI.timeAgo(m.created_at)}</div>
         </div>
+        <button type="button" class="ec-reply-btn" title="Rispondi" aria-label="Rispondi" onclick="App.chatReplyTo('${esc(m.id)}')">↩</button>
       </div>`;
     }).join('') : `<div class="text-muted text-center py-4">${chatConv === 'group' ? 'Nessun messaggio ancora. Scrivi il primo!' : 'Nessun messaggio con ' + esc(title) + '. Scrivi il primo!'}</div>`;
 
@@ -2697,9 +2781,11 @@
             <div class="ec-chat-head">${esc(title)}${chatConv === 'group' ? '' : ' <span class="text-muted fw-normal small">· messaggio privato</span>'}</div>
             <div id="chat-messages" class="ec-chat-messages">${msgHtml}</div>
             <div class="ec-chat-foot">
+              <div id="chat-mention" class="ec-mention-box" style="display:none"></div>
+              ${chatReply[chatConv] && chatMessages.some(x => x.id === chatReply[chatConv]) ? `<div class="ec-reply-bar">${replyQuote(chatReply[chatConv], true)}<button type="button" class="btn-close" aria-label="Annulla risposta" onclick="App.chatReplyCancel()"></button></div>` : ''}
               <div class="input-group">
                 <input type="text" id="chat-input" data-fkey="chat-input" class="form-control" autocomplete="off"
-                  placeholder="${chatConv === 'group' ? 'Scrivi al gruppo…' : 'Scrivi a ' + esc(title) + '…'}"/>
+                  placeholder="${chatConv === 'group' ? 'Scrivi al gruppo… (@ per citare)' : 'Scrivi a ' + esc(title) + '…'}"/>
                 <button class="btn btn-primary" onclick="App.sendChat()">Invia</button>
               </div>
             </div>
@@ -2710,10 +2796,19 @@
     const input = $('chat-input');
     if (input) {
       input.value = chatDrafts[chatConv] || '';
-      input.addEventListener('input', () => { chatDrafts[chatConv] = input.value; });
+      input.addEventListener('input', () => { chatDrafts[chatConv] = input.value; mentionSel = 0; mentionUpdate(input); });
+      input.addEventListener('click', () => mentionUpdate(input));
       input.addEventListener('keydown', e => {
+        if (mentionList.length && $('chat-mention')?.style.display !== 'none') {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault(); mentionSel = (mentionSel + (e.key === 'ArrowDown' ? 1 : mentionList.length - 1)) % mentionList.length; mentionUpdate(input); return;
+          }
+          if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); chatMentionPick(mentionSel); return; }
+          if (e.key === 'Escape') { e.preventDefault(); mentionClose(); return; }
+        }
         if (e.key === 'Enter') { e.preventDefault(); sendChat(); }
       });
+      input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('chat-input')) mentionClose(); }, 150));
     }
     const box = $('chat-messages');
     if (box) box.scrollTop = (opts.bottom || atBottom) ? box.scrollHeight : keepTop;
@@ -2725,15 +2820,31 @@
     if (!body) return;
     input.value = ''; chatDrafts[chatConv] = '';
     const conv = chatConv;
+    const replyId = chatReply[conv] || null;
+    const replied = replyId ? chatMessages.find(x => x.id === replyId) : null;
+    delete chatReply[conv]; mentionClose();
     try {
-      await DB.sendChatMessage(body, conv === 'group' ? null : conv);
+      await DB.sendChatMessage(body, conv === 'group' ? null : conv, replyId);
+      // Avvisa chi e' stato citato con @ (e l'autore del messaggio a cui rispondo)
+      if (conv === 'group') {
+        const cited = mentionedIds(body);
+        const notes = new Map(cited.map(id => [id, 'ti ha citato in chat']));
+        if (replied && replied.author_id !== session.user.id && !notes.has(replied.author_id)) notes.set(replied.author_id, 'ha risposto al tuo messaggio in chat');
+        const meName = chatName(users.find(x => x.id === session.user.id) || { email: session.user.email });
+        for (const [uid, what] of notes) {
+          DB.notifyMentions([uid], { title: `${meName} ${what}`, body, praticaId: 'chat:group' }).catch(() => {});
+        }
+      }
       chatMessages = await DB.getChatMessages();
       chatMarkRead(conv);
       renderChat({ bottom: true });
       $('chat-input')?.focus();
     } catch (e) {
       const ci = $('chat-input'); if (ci) { ci.value = body; chatDrafts[conv] = body; }
-      UI.toast(/recipient_id|chat_reads/.test(e.message || '')
+      if (replyId) chatReply[conv] = replyId;
+      UI.toast(/reply_to/.test(e.message || '')
+        ? 'Risposte non ancora attive: esegui nel SQL Editor di Supabase la migration 20261201000000_chat_reply.sql'
+        : /recipient_id|chat_reads/.test(e.message || '')
         ? 'Messaggi privati non ancora attivi: esegui nel SQL Editor di Supabase la migration 20261119000000_chat_private.sql'
         : 'Errore invio messaggio: ' + e.message, 'danger');
     }
@@ -2793,6 +2904,7 @@
       if (n) n.read = true;
       renderNotifBell();
     } catch (e) { /* non bloccante */ }
+    if (praticaId === 'chat:group') { chatConv = 'group'; navigate('chat'); return; }
     if (praticaId) revealPratica(praticaId);
   }
 
@@ -2940,7 +3052,7 @@
     setCalled, callAgentAll, callPointToggle, callNoteEdit, callNoteSave, callNoteCancel, setCallOutcome, setPoolNote, closePoolRow, openIntegra, refillPlan,
     openScheda, backToDashboard, setPeriod, goPool, goMine,
     assignFromPool, poolToggle, poolToggleAll, poolClearSel, poolBulkAssign, moveFill, moveFromPlan, callToggle, callToggleAll, callClearSel, callBulkMove, planToggle, planToggleAll, planClearSel, planBulkMove, planBulkRemove, filterPool, showAllPool, poolSet, poolReset,
-    sendChat, chatOpen, openNotification, callsFilter: callsFilterSet, checkIntToggle,
+    sendChat, chatOpen, chatReplyTo, chatReplyCancel, chatJump, chatMentionPick, openNotification, callsFilter: callsFilterSet, checkIntToggle,
     impersonate: id => Auth.impersonate(id),
   };
 
