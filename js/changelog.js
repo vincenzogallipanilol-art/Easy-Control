@@ -1,5 +1,10 @@
 // Registro delle novità mostrato dopo un aggiornamento. Aggiungere in cima una voce a ogni rilascio.
 const CHANGELOG = [
+  { v: '1.42.0', date: '2026-12-01', items: [
+    'Chat: si può rispondere a un messaggio (pulsante ↩ accanto al messaggio): la risposta mostra la citazione e cliccandola si torna al messaggio originale.',
+    'Chat di gruppo: scrivendo @ compare l\'elenco delle persone da citare; chi è citato (e chi riceve una risposta) riceve una notifica che porta alla chat.',
+    'Serve la migration 20261201000000_chat_reply.sql.',
+  ] },
   { v: '1.41.1', date: '2026-11-28', items: [
     'Chat: il colore di ogni utente (avatar, nome e fumetto) è ora quello impostato nella configurazione del collega collegato.',
   ] },
