@@ -442,10 +442,11 @@ const DB = (() => {
     if (error) throw error;
     return data.reverse();
   }
-  async function sendChatMessage(body, recipientId) {
+  async function sendChatMessage(body, recipientId, replyTo) {
     const { data: { user } } = await db.auth.getUser();
     const row = { author_id: user.id, body };
     if (recipientId) row.recipient_id = recipientId;   // messaggio privato (richiede la migration chat privata)
+    if (replyTo) row.reply_to = replyTo;               // risposta a un messaggio (richiede la migration chat risposte)
     const { error } = await db.from('chat_messages').insert(row);
     if (error) throw error;
   }
