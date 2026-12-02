@@ -555,7 +555,7 @@
           const viewing = currentTarget === 'chat' && !document.hidden;
           const last = fresh[fresh.length - 1];
           if (last && !(viewing && chatConvOf(last) === chatConv)) {
-            UI.toast(`${(last.author && (last.author.full_name || last.author.email)) || 'Chat'}: ${String(last.body).slice(0, 70)}`, 'info');
+            UI.toast(`${(last.author && (last.author.full_name || last.author.email)) || 'Chat'}: ${String(last.body || (last.file_path ? 'Allegato: ' + (last.file_name || 'file') : '')).slice(0, 70)}`, 'info');
           }
           if (viewing) chatMarkRead(chatConv);
           updateChatBadge();
@@ -663,11 +663,20 @@
   };
 
   async function uploadReport(file) {
-    UI.showLoader('Caricamento CSV…');
+    UI.showLoader('Caricamento file…');
     try {
-      const text = await file.text();
-      await needPapa();
-      const parsed = Papa.parse(text, { header: true, delimiter: ';', skipEmptyLines: true });
+      let parsed;
+      if (/\.xlsx?$/i.test(file.name)) {
+        // Excel: si legge il primo foglio (la prima riga contiene le intestazioni)
+        await needXlsx();
+        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: true });
+        parsed = { data, meta: { fields: data.length ? Object.keys(data[0]) : [] } };
+      } else {
+        const text = await file.text();
+        await needPapa();
+        parsed = Papa.parse(text, { header: true, delimiter: ';', skipEmptyLines: true });
+      }
       if (!parsed.data.length) throw new Error('File vuoto o formato non valido');
 
       const heads = parsed.meta.fields || Object.keys(parsed.data[0] || {});
@@ -678,7 +687,7 @@
       };
       const idCol = colOf('Numero pratica', 'Pratica ID', 'ID pratica', 'Id Pratica', 'pratica_id', 'Numero', 'N pratica', 'N. pratica', 'Codice pratica', 'Pratica', 'ID')
         || heads.find(h => /prat/.test(normH(h)) && !/fea|stato|tipolog/.test(normH(h))) || null;
-      if (!idCol) throw new Error('Nel CSV non trovo la colonna con l\'ID pratica (es. "Numero pratica"). Colonne trovate: ' + heads.join(', '));
+      if (!idCol) throw new Error('Nel file non trovo la colonna con l\'ID pratica (es. "Numero pratica"). Colonne trovate: ' + heads.join(', '));
       const cols = {
         cognome: colOf('Cognome'), nome: colOf('Nome'), note: colOf('Note'), tipologia: colOf('Tipologia'),
         istituto_finanziario: colOf('Istituto finanziario'), agente_attuale: colOf('Agente attuale'),
@@ -693,6 +702,19 @@
         return o;
       }).filter(o => o.pratica_id);
       if (!rows.length) throw new Error('Nessuna riga con ID pratica valorizzato nella colonna "' + idCol + '"');
+      // Nomi agente: spazi e maiuscole uniformi (la stessa persona ha sempre la stessa grafia, la piu' usata nel file)
+      {
+        const spell = new Map();
+        for (const o of rows) {
+          o.agente_attuale = o.agente_attuale.replace(/\s+/g, ' ').trim();
+          if (!o.agente_attuale) continue;
+          const k = o.agente_attuale.toLowerCase(), m = spell.get(k) || new Map();
+          m.set(o.agente_attuale, (m.get(o.agente_attuale) || 0) + 1); spell.set(k, m);
+        }
+        const best = new Map();
+        for (const [k, m] of spell) best.set(k, [...m.entries()].sort((a, b) => (b[1] * 2 + (/^\p{Lu}/u.test(b[0]) ? 1 : 0)) - (a[1] * 2 + (/^\p{Lu}/u.test(a[0]) ? 1 : 0)))[0][0]);
+        for (const o of rows) if (o.agente_attuale) o.agente_attuale = best.get(o.agente_attuale.toLowerCase());
+      }
       const total = rows.length;
       const kept = rows.filter(o => !isExcludedState(o.stato_attuale));
       const excluded = total - kept.length;
@@ -2641,7 +2663,8 @@
   }
   const ucStyle = id => `style="--uc:${userColor(id)}"`;
   // Persone citabili con @ (utenti approvati, io escluso)
-  const chatMentionable = () => users.filter(u => u.status === 'approved' && u.id !== session.user.id && (u.full_name || u.email));
+  const CHAT_ALL = { id: '__all', full_name: 'tutti', status: 'approved' };       // @tutti = tutto il gruppo
+  const chatMentionable = () => users.filter(u => u.status === 'approved' && u.id !== session.user.id && (u.full_name || u.email)).concat([CHAT_ALL]);
   const nameRe = u => String(chatName(u)).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Regex che trova @Nome Cognome (le persone con nome piu' lungo hanno la precedenza)
   function mentionRe() {
@@ -2654,7 +2677,8 @@
     const ids = new Set();
     for (const m of String(body).matchAll(re)) {
       const u = chatMentionable().find(x => chatName(x).toLowerCase() === m[2].toLowerCase());
-      if (u) ids.add(u.id);
+      if (u && u.id === '__all') chatMentionable().forEach(x => { if (x.id !== '__all') ids.add(x.id); });
+      else if (u) ids.add(u.id);
     }
     return [...ids];
   };
@@ -2721,6 +2745,107 @@
     chatDrafts[chatConv] = input.value; mentionClose(); input.focus();
   }
 
+  // ── Allegati in chat: file e screenshot (archivio per conversazione) ──
+  const CHAT_FILE_MAX = 10 * 1024 * 1024;        // 10 MB per file (dopo la compressione delle immagini)
+  const chatPending = {};                        // allegato in preparazione, per conversazione
+  let chatView = 'chat';                         // 'chat' oppure 'files' (archivio dei file)
+  let chatFilesData = null;                      // archivio file di tutte le conversazioni visibili
+  const chatUrlCache = {};                       // percorso -> { url, exp } (link di download temporanei)
+  const FILE_ICON = '<svg class="ec-file-ico" xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+  const CLIP_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+  const fmtSize = n => n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round((n || 0) / 1024)) + ' KB';
+  const isImg = t => /^image\/(png|jpe?g|webp|gif)$/i.test(t || '');
+  const chatFolder = conv => conv === 'group' ? 'group' : 'dm_' + [session.user.id, conv].sort().join('_');
+  const safeFileName = n => { const x = String(n || 'file').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, ''); return (x || 'file').slice(-80); };
+  const itShortDate = iso => new Date(iso).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' });
+
+  function chatAttach(file) {
+    if (!file) return;
+    if (file.size > 40 * 1024 * 1024) return UI.toast('File troppo grande (massimo 10 MB)', 'warning');
+    const old = chatPending[chatConv]; if (old && old.preview) URL.revokeObjectURL(old.preview);
+    const generic = !file.name || /^image\.(png|jpe?g|webp)$/i.test(file.name);
+    const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    chatPending[chatConv] = {
+      file, type: file.type || 'application/octet-stream', size: file.size,
+      name: generic ? 'screenshot-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.' + ext : file.name,
+      preview: isImg(file.type) ? URL.createObjectURL(file) : '',
+    };
+    renderChat({ bottom: true }); $('chat-input')?.focus();
+  }
+  function chatAttachClear() {
+    const p = chatPending[chatConv]; if (p && p.preview) URL.revokeObjectURL(p.preview);
+    delete chatPending[chatConv]; renderChat(); $('chat-input')?.focus();
+  }
+  // Immagini: ridotte (max 1600 px, JPEG) per pesare poco; gli altri file restano com'e'
+  async function chatPrepareFile(p) {
+    let blob = p.file, name = p.name, type = p.type;
+    if (/^image\/(png|jpe?g|webp)$/i.test(type)) {
+      try {
+        const bmp = await createImageBitmap(blob);
+        const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+        const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+        const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(bmp, 0, 0, cv.width, cv.height);
+        const out = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82));
+        if (out && out.size < blob.size) { blob = out; type = 'image/jpeg'; name = name.replace(/\.[^.]+$/, '') + '.jpg'; }
+        else if (k < 1) {   // JPEG non conviene (grafica a tinta piatta): si prova il PNG ridimensionato
+          const png = await new Promise(r => cv.toBlob(r, 'image/png'));
+          if (png && png.size < blob.size) { blob = png; type = 'image/png'; name = name.replace(/\.[^.]+$/, '') + '.png'; }
+        }
+      } catch (e) { /* si invia l'originale */ }
+    }
+    return { blob, name, type };
+  }
+  // Collega le anteprime e i link di download (indirizzi temporanei, rinnovati da soli)
+  async function chatHydrate() {
+    const els = [...document.querySelectorAll('#chat-content [data-fpath]')];
+    if (!els.length) return;
+    const apply = () => {
+      for (const e of els) {
+        const c = chatUrlCache[e.dataset.fpath];
+        if (!c || c.exp < Date.now()) continue;
+        if (e.tagName === 'IMG') { if (e.getAttribute('src') !== c.url) e.src = c.url; }
+        else e.href = e.dataset.dl ? c.url + (c.url.includes('?') ? '&' : '?') + 'download=' + encodeURIComponent(e.dataset.dl) : c.url;
+      }
+    };
+    apply();
+    const need = [...new Set(els.map(e => e.dataset.fpath).filter(x => !chatUrlCache[x] || chatUrlCache[x].exp < Date.now()))];
+    if (!need.length) return;
+    try {
+      const urls = await DB.chatFileUrls(need);
+      for (const [path, url] of Object.entries(urls)) chatUrlCache[path] = { url, exp: Date.now() + 50 * 60 * 1000 };
+      apply();
+    } catch (e) { /* non bloccante */ }
+  }
+  const fileHtml = m => {
+    if (!m.file_path) return '';
+    const fp = esc(m.file_path), n = esc(m.file_name || 'file');
+    if (isImg(m.file_type)) return `<a class="ec-file-img" data-fpath="${fp}" target="_blank" rel="noopener" title="${n}"><img data-fpath="${fp}" alt="${n}" loading="lazy"/></a>`;
+    return `<a class="ec-file-chip" data-fpath="${fp}" data-dl="${n}" target="_blank" rel="noopener">${FILE_ICON}<span class="ec-file-chip-main"><span class="ec-file-chip-name">${n}</span><span class="ec-file-chip-size">${fmtSize(m.file_size)}</span></span></a>`;
+  };
+  async function chatFilesOpen() {
+    chatView = 'files'; chatFilesData = null; renderChat();
+    try { chatFilesData = await DB.getChatFiles(); }
+    catch (e) { chatFilesData = []; UI.toast(/file_path/.test(e.message || '') ? 'Allegati non ancora attivi: esegui nel SQL Editor di Supabase la migration 20261202000000_chat_files.sql' : 'Errore archivio file: ' + e.message, 'danger'); }
+    if (chatView === 'files') renderChat();
+  }
+  function chatFilesClose() { chatView = 'chat'; renderChat({ bottom: true }); }
+  function chatFilesPanel() {
+    if (chatFilesData === null) return '<div class="text-center text-muted py-5">Caricamento…</div>';
+    const me = session.user.id;
+    const files = chatFilesData.filter(m => chatConvOf(m) === chatConv);
+    if (!files.length) return '<div class="text-center text-muted py-5">Nessun file in questa conversazione.</div>';
+    return `<div class="ec-files-grid">${files.map(m => {
+      const fp = esc(m.file_path), n = esc(m.file_name || 'file');
+      const thumb = isImg(m.file_type)
+        ? `<a class="ec-file-card-thumb" data-fpath="${fp}" target="_blank" rel="noopener"><img data-fpath="${fp}" alt="${n}" loading="lazy"/></a>`
+        : `<div class="ec-file-card-thumb ec-file-card-thumb--doc">${FILE_ICON}<span>${esc((String(m.file_name || '').split('.').pop() || 'file').slice(0, 5).toUpperCase())}</span></div>`;
+      return `<div class="ec-file-card">${thumb}
+        <div class="ec-file-card-name" title="${n}">${n}</div>
+        <div class="ec-file-card-meta">${esc(m.author_id === me ? 'Tu' : chatName(m.author))} · ${itShortDate(m.created_at)} · ${fmtSize(m.file_size)}</div>
+        <a class="btn btn-sm btn-outline-primary w-100" data-fpath="${fp}" data-dl="${n}" target="_blank" rel="noopener">Scarica</a></div>`;
+    }).join('')}</div>`;
+  }
+
   function renderChat(opts = {}) {
     const el = $('chat-content');
     if (!el) return;
@@ -2740,7 +2865,7 @@
       const m = last[c];
       if (!m) return 'Nessun messaggio';
       const who = m.author_id === me ? 'Tu' : (group ? String(chatName(m.author)).split(' ')[0] : '');
-      return (who ? who + ': ' : '') + m.body;
+      return (who ? who + ': ' : '') + (m.body || (m.file_path ? 'Allegato: ' + (m.file_name || 'file') : ''));
     };
     const item = (c, title, avatar, group) => `
       <button type="button" class="ec-chat-conv${c === chatConv ? ' is-active' : ''}" onclick="App.chatOpen('${c}')">
@@ -2764,7 +2889,8 @@
         <div class="ec-chat-bubble ec-uc-bubble ${mine ? 'ec-chat-bubble--mine' : ''}" ${ucStyle(m.author_id)}>
           ${showAuthor ? `<div class="ec-chat-author ec-uc-name">${esc(chatName(m.author))}</div>` : ''}
           ${m.reply_to ? (replyQuote(m.reply_to) || '<div class="ec-reply-q ec-reply-q--gone">Messaggio non più disponibile</div>') : ''}
-          <div class="ec-chat-body">${chatBodyHtml(m.body)}</div>
+          ${fileHtml(m)}
+          ${m.body ? `<div class="ec-chat-body">${chatBodyHtml(m.body)}</div>` : ''}
           <div class="ec-chat-time">${UI.timeAgo(m.created_at)}</div>
         </div>
         <button type="button" class="ec-reply-btn" title="Rispondi" aria-label="Rispondi" onclick="App.chatReplyTo('${esc(m.id)}')">↩</button>
@@ -2779,17 +2905,26 @@
             <div class="ec-chat-convs">${convs}</div>
           </aside>
           <section class="ec-chat-main">
-            <div class="ec-chat-head">${esc(title)}${chatConv === 'group' ? '' : ' <span class="text-muted fw-normal small">· messaggio privato</span>'}</div>
+            <div class="ec-chat-head d-flex align-items-center gap-2">
+              <span>${esc(title)}${chatConv === 'group' ? '' : ' <span class="text-muted fw-normal small">· messaggio privato</span>'}</span>
+              ${chatView === 'files'
+                ? '<button type="button" class="btn btn-sm btn-primary ms-auto" onclick="App.chatFilesClose()">Torna alla chat</button>'
+                : '<button type="button" class="btn btn-sm btn-outline-secondary ms-auto" onclick="App.chatFilesOpen()">Archivio file</button>'}
+            </div>
+            ${chatView === 'files' ? `<div class="ec-chat-messages ec-files-panel">${chatFilesPanel()}</div>` : `
             <div id="chat-messages" class="ec-chat-messages">${msgHtml}</div>
             <div class="ec-chat-foot">
               <div id="chat-mention" class="ec-mention-box" style="display:none"></div>
               ${chatReply[chatConv] && chatMessages.some(x => x.id === chatReply[chatConv]) ? `<div class="ec-reply-bar">${replyQuote(chatReply[chatConv], true)}<button type="button" class="btn-close" aria-label="Annulla risposta" onclick="App.chatReplyCancel()"></button></div>` : ''}
+              ${chatPending[chatConv] ? `<div class="ec-file-bar">${chatPending[chatConv].preview ? `<img src="${chatPending[chatConv].preview}" alt=""/>` : FILE_ICON}<span class="ec-file-bar-main"><b>${esc(chatPending[chatConv].name)}</b><small>${fmtSize(chatPending[chatConv].size)}</small></span><button type="button" class="btn-close" aria-label="Rimuovi allegato" onclick="App.chatAttachClear()"></button></div>` : ''}
               <div class="input-group">
+                <button type="button" class="btn btn-outline-secondary" title="Allega un file o uno screenshot (anche Ctrl+V)" aria-label="Allega" onclick="document.getElementById('chat-file').click()">${CLIP_ICON}</button>
                 <input type="text" id="chat-input" data-fkey="chat-input" class="form-control" autocomplete="off"
                   placeholder="${chatConv === 'group' ? 'Scrivi al gruppo… (@ per citare)' : 'Scrivi a ' + esc(title) + '…'}"/>
                 <button class="btn btn-primary" onclick="App.sendChat()">Invia</button>
               </div>
-            </div>
+              <input type="file" id="chat-file" style="display:none"/>
+            </div>`}
           </section>
         </div>
       </div>`;
@@ -2810,22 +2945,43 @@
         if (e.key === 'Enter') { e.preventDefault(); sendChat(); }
       });
       input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('chat-input')) mentionClose(); }, 150));
+      input.addEventListener('paste', e => { const f = [...((e.clipboardData && e.clipboardData.files) || [])][0]; if (f) { e.preventDefault(); chatAttach(f); } });
+    }
+    $('chat-file')?.addEventListener('change', function () { const f = this.files[0]; this.value = ''; chatAttach(f); });
+    const mainEl = el.querySelector('.ec-chat-main');
+    if (mainEl && chatView === 'chat') {
+      mainEl.addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+      mainEl.addEventListener('drop', e => { const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) { e.preventDefault(); chatAttach(f); } });
     }
     const box = $('chat-messages');
     if (box) box.scrollTop = (opts.bottom || atBottom) ? box.scrollHeight : keepTop;
+    chatHydrate();
   }
 
   async function sendChat() {
     const input = $('chat-input');
-    const body = input?.value.trim();
-    if (!body) return;
-    input.value = ''; chatDrafts[chatConv] = '';
+    const body = input?.value.trim() || '';
+    const pend = chatPending[chatConv] || null;
+    if (!body && !pend) return;
+    if (input) input.value = '';
+    chatDrafts[chatConv] = '';
     const conv = chatConv;
     const replyId = chatReply[conv] || null;
     const replied = replyId ? chatMessages.find(x => x.id === replyId) : null;
     delete chatReply[conv]; mentionClose();
+    let loading = false;
     try {
-      await DB.sendChatMessage(body, conv === 'group' ? null : conv, replyId);
+      let fileInfo = null;
+      if (pend) {
+        loading = true; UI.showLoader('Invio file…');
+        const f = await chatPrepareFile(pend);
+        if (f.blob.size > CHAT_FILE_MAX) throw new Error('File troppo grande (massimo 10 MB)');
+        const path = `${chatFolder(conv)}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeFileName(f.name)}`;
+        await DB.uploadChatFile(path, f.blob, f.type);
+        fileInfo = { path, name: f.name, type: f.type, size: f.blob.size };
+      }
+      await DB.sendChatMessage(body, conv === 'group' ? null : conv, replyId, fileInfo);
+      if (pend) { if (pend.preview) URL.revokeObjectURL(pend.preview); delete chatPending[conv]; }
       // Avvisa chi e' stato citato con @ (e l'autore del messaggio a cui rispondo)
       if (conv === 'group') {
         const cited = mentionedIds(body);
@@ -2838,16 +2994,22 @@
       }
       chatMessages = await DB.getChatMessages();
       chatMarkRead(conv);
+      if (chatView === 'files') chatView = 'chat';
+      chatFilesData = null;
       renderChat({ bottom: true });
       $('chat-input')?.focus();
     } catch (e) {
       const ci = $('chat-input'); if (ci) { ci.value = body; chatDrafts[conv] = body; }
       if (replyId) chatReply[conv] = replyId;
-      UI.toast(/reply_to/.test(e.message || '')
+      UI.toast(pend && /file_path|chat-files|bucket|row-level security/i.test(e.message || '')
+        ? 'Allegati non ancora attivi: esegui nel SQL Editor di Supabase la migration 20261202000000_chat_files.sql'
+        : /reply_to/.test(e.message || '')
         ? 'Risposte non ancora attive: esegui nel SQL Editor di Supabase la migration 20261201000000_chat_reply.sql'
         : /recipient_id|chat_reads/.test(e.message || '')
         ? 'Messaggi privati non ancora attivi: esegui nel SQL Editor di Supabase la migration 20261119000000_chat_private.sql'
         : 'Errore invio messaggio: ' + e.message, 'danger');
+    } finally {
+      if (loading) UI.hideLoader();
     }
   }
 
@@ -3053,7 +3215,7 @@
     setCalled, callAgentAll, callPointToggle, callNoteEdit, callNoteSave, callNoteCancel, setCallOutcome, setPoolNote, closePoolRow, openIntegra, refillPlan,
     openScheda, backToDashboard, setPeriod, goPool, goMine,
     assignFromPool, poolToggle, poolToggleAll, poolClearSel, poolBulkAssign, moveFill, moveFromPlan, callToggle, callToggleAll, callClearSel, callBulkMove, planToggle, planToggleAll, planClearSel, planBulkMove, planBulkRemove, filterPool, showAllPool, poolSet, poolReset,
-    sendChat, chatOpen, chatReplyTo, chatReplyCancel, chatJump, chatMentionPick, openNotification, callsFilter: callsFilterSet, checkIntToggle,
+    sendChat, chatOpen, chatAttachClear, chatFilesOpen, chatFilesClose, chatReplyTo, chatReplyCancel, chatJump, chatMentionPick, openNotification, callsFilter: callsFilterSet, checkIntToggle,
     impersonate: id => Auth.impersonate(id),
   };
 
