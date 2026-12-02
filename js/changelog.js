@@ -1,5 +1,15 @@
 // Registro delle novità mostrato dopo un aggiornamento. Aggiungere in cima una voce a ogni rilascio.
 const CHANGELOG = [
+  { v: '1.43.0', date: '2026-12-02', items: [
+    'Chat: si possono allegare file e screenshot (pulsante graffetta, trascinando il file o incollando con Ctrl+V). Le immagini vengono ridotte automaticamente per pesare poco; limite 10 MB per file.',
+    'Chat: pulsante "Archivio file" in ogni conversazione (gruppo e private) con tutti i file inviati, anteprima e download.',
+    'Chat di gruppo: @tutti cita tutto il gruppo con una sola notifica.',
+    'Carica report: ora si può caricare direttamente il file Excel (.xlsx / .xls), oltre al CSV.',
+    'Carica report: i nomi degli agenti vengono uniformati (spazi e maiuscole), così lo stesso agente non compare due volte.',
+    'Pool: tolto il limite di 6.000 pratiche libere per collega durante la distribuzione.',
+    'Configurazione utenti: gli utenti senza collega collegato sono segnalati con "da collegare".',
+    'Serve la migration 20261202000000_chat_files.sql.',
+  ] },
   { v: '1.42.1', date: '2026-12-02', items: [
     'Grafico "Pratiche controllate" e contatori: i controlli registrati con l\'utente invece che con il collega (es. "milvia garruto" e "Milly") ora sono unificati in un\'unica persona, in base al collega collegato all\'utente.',
   ] },
