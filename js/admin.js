@@ -497,6 +497,7 @@ const Admin = (() => {
             <option value="">— nessuno —</option>
             ${_colleagues.map(c => `<option value="${c.id}" ${u.colleague_id === c.id ? 'selected' : ''}>${c.name}</option>`).join('')}
           </select>
+          ${!u.colleague_id && u.role !== 'admin' ? '<span class="badge bg-yellow-lt text-yellow ms-1" title="Senza collega i suoi controlli compaiono come voce separata nei grafici e in chat ha un colore neutro">da collegare</span>' : ''}
         </td>
         <td class="text-nowrap">
           ${u.id !== (Auth.getRealProfile()?.id) ? `<button class="btn btn-sm btn-outline-warning me-1" title="Entra come questo utente" onclick="Admin.impersonate('${u.id}')">Impersonifica</button>` : ''}
