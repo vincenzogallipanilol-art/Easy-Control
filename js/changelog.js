@@ -1,5 +1,8 @@
 // Registro delle novità mostrato dopo un aggiornamento. Aggiungere in cima una voce a ogni rilascio.
 const CHANGELOG = [
+  { v: '1.42.1', date: '2026-12-02', items: [
+    'Grafico "Pratiche controllate" e contatori: i controlli registrati con l\'utente invece che con il collega (es. "milvia garruto" e "Milly") ora sono unificati in un\'unica persona, in base al collega collegato all\'utente.',
+  ] },
   { v: '1.42.0', date: '2026-12-01', items: [
     'Chat: si può rispondere a un messaggio (pulsante ↩ accanto al messaggio): la risposta mostra la citazione e cliccandola si torna al messaggio originale.',
     'Chat di gruppo: scrivendo @ compare l\'elenco delle persone da citare; chi è citato (e chi riceve una risposta) riceve una notifica che porta alla chat.',
