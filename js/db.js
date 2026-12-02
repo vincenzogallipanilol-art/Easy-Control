@@ -157,7 +157,7 @@ const DB = (() => {
   // Pratiche libere adatte a un collega (anche per utenti semplici, che per RLS non vedono il pool)
   async function getPoolCandidates(reportId, tipologie, agents) {
     const out = [];
-    for (let from = 0; from < 6000; from += 1000) {
+    for (let from = 0; from < 1000000; from += 1000) {
       const { data, error } = await db.rpc('pool_candidates', {
         p_report_id: reportId, p_tipologie: tipologie, p_agents: agents, p_from: from, p_to: from + 999,
       });
@@ -442,13 +442,34 @@ const DB = (() => {
     if (error) throw error;
     return data.reverse();
   }
-  async function sendChatMessage(body, recipientId, replyTo) {
+  async function sendChatMessage(body, recipientId, replyTo, file) {
     const { data: { user } } = await db.auth.getUser();
     const row = { author_id: user.id, body };
     if (recipientId) row.recipient_id = recipientId;   // messaggio privato (richiede la migration chat privata)
     if (replyTo) row.reply_to = replyTo;               // risposta a un messaggio (richiede la migration chat risposte)
+    if (file) Object.assign(row, { file_path: file.path, file_name: file.name, file_type: file.type, file_size: file.size });   // allegato (migration chat file)
     const { error } = await db.from('chat_messages').insert(row);
     if (error) throw error;
+  }
+  // Allegati: file nel bucket privato 'chat-files' (percorso = cartella conversazione + nome)
+  async function uploadChatFile(path, blob, contentType) {
+    const { error } = await db.storage.from('chat-files').upload(path, blob, { contentType, upsert: false, cacheControl: '31536000' });
+    if (error) throw error;
+  }
+  // Indirizzi temporanei (1 ora) per mostrare/scaricare i file: { percorso: url }
+  async function chatFileUrls(paths) {
+    if (!paths.length) return {};
+    const { data, error } = await db.storage.from('chat-files').createSignedUrls(paths, 3600);
+    if (error) throw error;
+    return Object.fromEntries((data || []).filter(r => r.signedUrl).map(r => [r.path, r.signedUrl]));
+  }
+  // Archivio: tutti i messaggi con allegato che posso vedere (gruppo + miei privati)
+  async function getChatFiles() {
+    const { data, error } = await db.from('chat_messages')
+      .select('id,author_id,recipient_id,file_path,file_name,file_type,file_size,created_at,author:profiles!author_id(full_name,email)')
+      .not('file_path', 'is', null).order('created_at', { ascending: false }).limit(1000);
+    if (error) throw error;
+    return data || [];
   }
   // Ultima lettura per conversazione ({ conv: iso }); null se la tabella non esiste ancora
   async function getChatReads() {
@@ -478,6 +499,6 @@ const DB = (() => {
     getOpenWork, setPracticeWork, updateWork, updateWorkMany, closeWork, getCheckStats, getCheckSeries, notifyMentions,
     isMissingSchema,
     getNotifications, markNotificationRead,
-    getChatMessages, sendChatMessage, getChatReads, markChatRead,
+    getChatMessages, sendChatMessage, uploadChatFile, chatFileUrls, getChatFiles, getChatReads, markChatRead,
   };
 })();
