@@ -783,7 +783,8 @@
     }
     return m;
   }
-  const ownerKey = r => r.colleague_id || ('u:' + r.user_id);
+  // Chi ha fatto il controllo: il collega indicato, altrimenti quello collegato all'utente (stessa persona, una sola serie)
+  const ownerKey = r => r.colleague_id || (users.find(u => u.id === r.user_id) || {}).colleague_id || ('u:' + r.user_id);
   const userName = id => { const u = users.find(x => x.id === id); return u ? (u.full_name || u.email) : 'Utente'; };
 
   // Pratiche attualmente nei pool (dopo la chiusura delle 19) e in arrivo oggi
@@ -940,10 +941,10 @@
       for (const r of series) {
         const i = idx[r.check_day];
         if (i === undefined) continue;
-        const key = r.colleague_id || ('u:' + r.user_id);
+        const key = ownerKey(r);
         let s = map.get(key);
         if (!s) {
-          const col = colleagues.find(c => c.id === r.colleague_id);
+          const col = colleagues.find(c => c.id === key);
           s = get(key, col ? col.name : userName(r.user_id), col ? UI.colleagueHex(col.color_idx) : extra[map.size % extra.length]);
         }
         s.values[i] += Number(r.n || 0);
