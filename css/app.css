@@ -432,13 +432,15 @@ html[data-bs-theme="dark"] .ec-file-img img { background: var(--ec-s3); }
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: .04em;
-  text-align: left;
+  text-align: center;
+  vertical-align: middle;
   padding: .5rem .625rem;
   border-bottom: 1px solid #dce1e7;
 }
 .ec-grid td {
   padding: .3rem .625rem;
   border-bottom: 1px solid #eef1f5;
+  text-align: center;
   vertical-align: middle;
   max-width: 150px;
   overflow: hidden;
@@ -978,3 +980,8 @@ html[data-bs-theme="dark"] .ec-uc-name { color: color-mix(in srgb, var(--uc) 55%
 .ec-pt-foot small { display: block; margin: 0 !important; line-height: 1.2; }
 .ec-note-stamp { font-size: .7rem; line-height: 1.2; margin-top: .15rem; white-space: normal; }
 .ec-calls-tbl td.ec-calls-note { white-space: normal; overflow: visible; }
+
+/* Tabelle: intestazioni e valori centrati (orizzontale e verticale); punti delle note a sinistra per leggibilità */
+.ec-grid .ec-note-input { text-align: center; }
+.ec-grid .ec-pt { text-align: left; }
+.ec-grid th.ec-cf .ec-cf-label, .ec-grid th.ec-cf .ec-cf-btn { vertical-align: middle; }
