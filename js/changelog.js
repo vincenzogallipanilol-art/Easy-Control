@@ -1,5 +1,11 @@
 // Registro delle novità mostrato dopo un aggiornamento. Aggiungere in cima una voce a ogni rilascio.
 const CHANGELOG = [
+  { v: '1.44.0', date: '2026-12-11', items: [
+    'Pool e Chiamate: nuova colonna "Importo" dopo "Istituto Finanziario" (ordinabile e filtrabile come le altre).',
+    'Carica report: l\'importo viene preso dalla colonna giusta in base al prodotto — Mutui: "Importo finanziato"; CQ e TFS: "Montante"; Prestiti personali, Imprese e Leasing: "Importo".',
+    'Le pratiche già nei pool prima di questo rilascio mostrano l\'importo solo dopo il prossimo caricamento del report.',
+    'Serve la migration 20261203000000_importo.sql.',
+  ] },
   { v: '1.43.0', date: '2026-12-02', items: [
     'Chat: si possono allegare file e screenshot (pulsante graffetta, trascinando il file o incollando con Ctrl+V). Le immagini vengono ridotte automaticamente per pesare poco; limite 10 MB per file.',
     'Chat: pulsante "Archivio file" in ogni conversazione (gruppo e private) con tutti i file inviati, anteprima e download.',
