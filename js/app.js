@@ -1173,7 +1173,7 @@
   // Stesse colonne del foglio di lavoro; "Stato" e' l'ultima a destra.
   const PLAN_COLS = [
     ['cognome', 'Cognome'], ['nome', 'Nome'], ['__note', 'Note'],
-    ['tipologia', 'Tipologia'], ['istituto_finanziario', 'Istituto Finanziario'],
+    ['tipologia', 'Tipologia'], ['istituto_finanziario', 'Istituto Finanziario'], ['importo', 'Importo'],
     ['agente_attuale', 'Agente Attuale'],
     ['stato_attuale', 'Stato Attuale'], ['conformita_documentazione', 'Conformità'],
     ['originale_archiviato', 'Originale Archiviato'],
@@ -1184,12 +1184,16 @@
     pid: p => p.pratica_id || '',
     stato: p => { const s = effStatus(p.pratica_id || ''); return s ? ((UI.WORK_STATUSES[s] || {}).label || s) : 'Da lavorare'; },
     ...Object.fromEntries(PLAN_COLS.filter(([k]) => k !== '__note').map(([k]) => [k, p => p[k]])),
+    importo: p => euro(p.importo),
   };
+  const PLAN_CF_SORT = { importo: p => impSortKey(p.importo) };
   const planView  = {};  // colleague_id -> { rows, filtered, limit } (righe disegnate a blocchi)
   const dash = '<span class="text-muted">—</span>';
   const euro = n => (n == null || n === '' || isNaN(Number(n))) ? '' : Number(n).toLocaleString('it-IT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, useGrouping: 'always' });
   const impOfWork = w => { const v = w.importo != null ? w.importo : (practiceByPid[w.pratica_id] || {}).importo; return v == null ? null : Number(v); };
-  const importoCell = w => { const t = euro(impOfWork(w)); return `<td class="text-end ec-col-imp" title="${esc(t)}">${t ? esc(t) : dash}</td>`; };
+  const impSortKey = v => (v == null || v === '' || isNaN(Number(v))) ? '' : String(Math.round(Number(v) * 100)).padStart(16, '0');
+  const importoTd = v => { const t = euro(v); return `<td class="ec-col-imp" title="${esc(t)}">${t ? esc(t) : dash}</td>`; };
+  const importoCell = w => importoTd(impOfWork(w));
   const cell = v => `<td title="${esc(v)}">${v ? esc(v) : dash}</td>`;
   const agentCell = v => { const w = watchFor(v); return w ? `<td title="${esc(watchTip(w))}"><span class="ec-watch-agent">&#9888; ${esc(v)}</span></td>` : cell(v); };
   // Chi ha inserito lo stato (utente) e, se diverso, il piano di lavoro da cui arriva
@@ -1246,6 +1250,7 @@
         </td>`;
       if (key === 'stato_attuale') return `<td>${UI.statoBadge(esc(p.stato_attuale))}</td>`;
       if (key === 'agente_attuale') return agentCell(p[key]);
+      if (key === 'importo') return importoTd(p.importo);
       return cell(p[key]);
     }).join('');
 
@@ -1385,7 +1390,7 @@
         <div class="ec-grid-wrap ec-grid-wrap--auto">
           <table class="ec-grid ec-grid--pool">
             <thead><tr>
-              <th>Pratica ID</th><th>Cognome</th><th>Note</th><th>Tipologia</th><th>Istituto Finanziario</th><th class="text-end">Importo</th>
+              <th>Pratica ID</th><th>Cognome</th><th>Note</th><th>Tipologia</th><th>Istituto Finanziario</th><th>Importo</th>
               <th>Agente Attuale</th><th>Chiamato</th><th>Note Chiamata</th><th>Esito</th>
             </tr></thead>
             <tbody>
@@ -1417,7 +1422,7 @@
     planView[colleagueId] = { rows, filtered: rows, limit: (planView[colleagueId] || {}).limit || PLAN_PAGE };
     ColFilter.register('plan:' + colleagueId, {
       all: () => (planView[colleagueId] || { rows: [] }).rows,
-      cols: PLAN_CF,
+      cols: PLAN_CF, sortKeys: PLAN_CF_SORT,
       onChange: () => {
         const v = planView[colleagueId];
         if (v) v.limit = PLAN_PAGE;
@@ -2141,7 +2146,7 @@
     operatore: r => r.w ? (userName(r.w.set_by) || colName(r.w.colleague_id) || '') : '',
     segnalata: r => r.w ? new Date(r.w.set_at).toLocaleDateString('it-IT') : '',
   };
-  const POOL_CF_SORT = { segnalata: r => r.w ? r.w.set_at : '', importo: r => { const n = r.w ? impOfWork(r.w) : null; return n == null ? -1 : n; } };
+  const POOL_CF_SORT = { segnalata: r => r.w ? r.w.set_at : '', importo: r => impSortKey(r.w ? impOfWork(r.w) : null) };
 
   // Pratiche del pool "Da assegnare" gia' controllate in passato (Conforme / Richiesta integrazioni), dal log dei controlli
   const poolChecked = {}, poolChecksFetched = new Set();
