@@ -1,5 +1,9 @@
 // Registro delle novità mostrato dopo un aggiornamento. Aggiungere in cima una voce a ogni rilascio.
 const CHANGELOG = [
+  { v: '1.44.1', date: '2026-12-11', items: [
+    'Piano di lavoro: nuova colonna "Importo" dopo "Istituto Finanziario" (ordinabile e filtrabile).',
+    'Tutte le tabelle (piani, pool, Chiamate): intestazioni e valori sono centrati in orizzontale e in verticale.',
+  ] },
   { v: '1.44.0', date: '2026-12-11', items: [
     'Pool e Chiamate: nuova colonna "Importo" dopo "Istituto Finanziario" (ordinabile e filtrabile come le altre).',
     'Carica report: l\'importo viene preso dalla colonna giusta in base al prodotto — Mutui: "Importo finanziato"; CQ e TFS: "Montante"; Prestiti personali, Imprese e Leasing: "Importo".',
