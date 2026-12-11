@@ -140,7 +140,11 @@ const DB = (() => {
   async function insertPractices(practices, onProgress) {
     let done = 0;
     await inChunks(practices, 1000, 4, async part => {
-      const { error } = await db.from('practices').insert(part);
+      let { error } = await db.from('practices').insert(part);
+      // colonna "importo" non ancora creata (migration non eseguita): si carica comunque senza importo
+      if (error && /importo/i.test(error.message || '')) {
+        ({ error } = await db.from('practices').insert(part.map(({ importo, ...r }) => r)));
+      }
       if (error) throw error;
       done += part.length;
       if (onProgress) onProgress(done, practices.length);
@@ -345,7 +349,7 @@ const DB = (() => {
   // Imposta stato + nota. Ritorna la riga aggiornata, o null se rimossa.
   async function setPracticeWork({ praticaId, status, note, reportId, colleagueId, practice }) {
     const p = practice || {};
-    const { data, error } = await db.rpc('set_practice_work', {
+    const args = {
       p_pratica_id:   praticaId,
       p_status:       status || '',
       p_note:         note || '',
@@ -356,7 +360,13 @@ const DB = (() => {
       p_tipologia:    p.tipologia || '',
       p_istituto:     p.istituto_finanziario || '',
       p_agente:       p.agente_attuale || '',
-    });
+    };
+    const imp = p.importo != null && p.importo !== '' && isFinite(Number(p.importo)) ? Number(p.importo) : null;
+    let { data, error } = await db.rpc('set_practice_work', imp != null ? { ...args, p_importo: imp } : args);
+    // funzione non ancora aggiornata (migration non eseguita): si riprova senza importo
+    if (error && imp != null && (error.code === 'PGRST202' || /p_importo/.test(error.message || ''))) {
+      ({ data, error } = await db.rpc('set_practice_work', args));
+    }
     if (error) throw error;
     return (data && data[0]) || null;
   }
