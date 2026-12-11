@@ -695,10 +695,36 @@
         stato_attuale: colOf('Stato Attuale'), conformita_documentazione: colOf('Conformità Documentazione', 'Conformita Documentazione', 'Conformità'),
         originale_archiviato: colOf('Originale Archiviato'), pratica_fea: colOf('Pratica FEA'),
       };
+      // Importo: la colonna dipende dal prodotto (Mutui = Importo finanziato; CQ e TFS = Montante; PP, Imprese, Leasing = Importo)
+      const impCols = { fin: colOf('Importo finanziato'), mon: colOf('Montante'), imp: colOf('Importo') };
+      const impKind = tip => {
+        const t = String(tip || '').toLowerCase();
+        if (/mutu/.test(t)) return 'fin';
+        if (/quinto|\bcq\b|cessione|tfs|fine servizio|fine rapporto/.test(t)) return 'mon';
+        if (/prestit|\bpp\b|impres|aziend|leasing|fideiuss|strument/.test(t)) return 'imp';
+        return '';
+      };
+      const impNum = v => {
+        if (v == null || v === '') return null;
+        if (typeof v === 'number') return isFinite(v) ? Math.round(v * 100) / 100 : null;
+        let t = String(v).replace(/[^\d.,-]/g, '');
+        if (!/\d/.test(t)) return null;
+        if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+        else if (/^-?\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+        const n = Number(t);
+        return isFinite(n) ? Math.round(n * 100) / 100 : null;
+      };
+      const impOf = (r, tip) => {
+        const k = impKind(tip);
+        const order = k ? [k] : ['fin', 'mon', 'imp'];
+        for (const key of order) { const n = impCols[key] ? impNum(r[impCols[key]]) : null; if (n != null) return n; }
+        return null;
+      };
       const val = (r, c) => (c && r[c] != null ? String(r[c]).trim() : '');
       const rows = parsed.data.map(r => {
         const o = { pratica_id: val(r, idCol) };
         for (const [k, c] of Object.entries(cols)) o[k] = val(r, c);
+        o.importo = impOf(r, o.tipologia);
         return o;
       }).filter(o => o.pratica_id);
       if (!rows.length) throw new Error('Nessuna riga con ID pratica valorizzato nella colonna "' + idCol + '"');
@@ -1161,6 +1187,9 @@
   };
   const planView  = {};  // colleague_id -> { rows, filtered, limit } (righe disegnate a blocchi)
   const dash = '<span class="text-muted">—</span>';
+  const euro = n => (n == null || n === '' || isNaN(Number(n))) ? '' : Number(n).toLocaleString('it-IT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, useGrouping: 'always' });
+  const impOfWork = w => { const v = w.importo != null ? w.importo : (practiceByPid[w.pratica_id] || {}).importo; return v == null ? null : Number(v); };
+  const importoCell = w => { const t = euro(impOfWork(w)); return `<td class="text-end ec-col-imp" title="${esc(t)}">${t ? esc(t) : dash}</td>`; };
   const cell = v => `<td title="${esc(v)}">${v ? esc(v) : dash}</td>`;
   const agentCell = v => { const w = watchFor(v); return w ? `<td title="${esc(watchTip(w))}"><span class="ec-watch-agent">&#9888; ${esc(v)}</span></td>` : cell(v); };
   // Chi ha inserito lo stato (utente) e, se diverso, il piano di lavoro da cui arriva
@@ -1356,7 +1385,7 @@
         <div class="ec-grid-wrap ec-grid-wrap--auto">
           <table class="ec-grid ec-grid--pool">
             <thead><tr>
-              <th>Pratica ID</th><th>Cognome</th><th>Note</th><th>Tipologia</th><th>Istituto Finanziario</th>
+              <th>Pratica ID</th><th>Cognome</th><th>Note</th><th>Tipologia</th><th>Istituto Finanziario</th><th class="text-end">Importo</th>
               <th>Agente Attuale</th><th>Chiamato</th><th>Note Chiamata</th><th>Esito</th>
             </tr></thead>
             <tbody>
@@ -1365,7 +1394,7 @@
                   <td class="ec-col-id">${callChk(w.pratica_id)}${UI.praticaLink(w.pratica_id)}</td>
                   ${cell(w.cognome)}
                   <td class="ec-col-wrap ec-calls-note">${callNoteCell(w, ro)}</td>
-                  ${cell(w.tipologia)}${cell(w.istituto_finanziario)}${agentCell(w.agente_attuale)}
+                  ${cell(w.tipologia)}${cell(w.istituto_finanziario)}${importoCell(w)}${agentCell(w.agente_attuale)}
                   <td>${calledCell(w, ro)}</td>
                   <td class="ec-col-note">
                     <input type="text" class="form-control form-control-sm ec-note-input" data-fkey="pnote:${esc(w.pratica_id)}"
@@ -1976,7 +2005,7 @@
         praticaId: pid, status: '', note,   // senza stato: torna nel piano come pratica da controllare
         reportId: (p && activeReport?.id) || w.report_id || null,
         colleagueId: w.colleague_id || null,
-        practice: p || { cognome: w.cognome, nome: w.nome, tipologia: w.tipologia, istituto_finanziario: w.istituto_finanziario, agente_attuale: w.agente_attuale },
+        practice: p || { cognome: w.cognome, nome: w.nome, tipologia: w.tipologia, istituto_finanziario: w.istituto_finanziario, agente_attuale: w.agente_attuale, importo: w.importo },
       });
       if (row) work[pid] = row;
       if (w.set_by && w.set_by !== profile.id) {
@@ -2108,10 +2137,11 @@
     motivo: r => REASON_LABELS[r.reason] || '',
     controllata: r => wasChecked(r.pid) ? 'Già controllata' : (poolChecksFetched.has(r.pid) ? 'Non controllata' : '…'),
     istituto: r => (r.w && r.w.istituto_finanziario) || '',
+    importo: r => { const n = r.w ? impOfWork(r.w) : null; return n == null ? '' : euro(n); },
     operatore: r => r.w ? (userName(r.w.set_by) || colName(r.w.colleague_id) || '') : '',
     segnalata: r => r.w ? new Date(r.w.set_at).toLocaleDateString('it-IT') : '',
   };
-  const POOL_CF_SORT = { segnalata: r => r.w ? r.w.set_at : '' };
+  const POOL_CF_SORT = { segnalata: r => r.w ? r.w.set_at : '', importo: r => { const n = r.w ? impOfWork(r.w) : null; return n == null ? -1 : n; } };
 
   // Pratiche del pool "Da assegnare" gia' controllate in passato (Conforme / Richiesta integrazioni), dal log dei controlli
   const poolChecked = {}, poolChecksFetched = new Set();
@@ -2329,7 +2359,7 @@
       <div class="ec-grid-wrap ec-grid-wrap--auto">
         <table class="ec-grid ec-grid--pool">
           <thead><tr>
-            ${pth('pid', 'Pratica')}${pth('cognome', 'Cognome')}${pth('nome', 'Nome')}<th>Note</th>${pth('tipologia', 'Tipologia')}${pth('istituto', 'Istituto Finanziario')}
+            ${pth('pid', 'Pratica')}${pth('cognome', 'Cognome')}${pth('nome', 'Nome')}<th>Note</th>${pth('tipologia', 'Tipologia')}${pth('istituto', 'Istituto Finanziario')}${pth('importo', 'Importo')}
             ${pth('agente', 'Agente Attuale')}${pth('stato', 'Stato Attuale')}${pth('operatore', 'Inviata da')}${pth('segnalata', 'Segnalata')}
             <th>Note gestione</th><th></th>
           </tr></thead>
@@ -2339,7 +2369,7 @@
                 <td class="ec-col-id">${UI.praticaLink(w.pratica_id)}</td>
                 ${cell(w.cognome)}${cell(w.nome)}
                 <td class="ec-col-wrap" title="${esc(w.note)}">${esc(w.note) || dash}</td>
-                ${cell(w.tipologia)}${cell(w.istituto_finanziario)}${agentCell(w.agente_attuale)}
+                ${cell(w.tipologia)}${cell(w.istituto_finanziario)}${importoCell(w)}${agentCell(w.agente_attuale)}
                 <td>${UI.statoBadge(esc(stato))}</td>
                 ${senderCell(w)}
                 <td>${new Date(w.set_at).toLocaleDateString('it-IT')}</td>
@@ -3077,7 +3107,7 @@
   const agentLabel = a => String(a || '').trim() || 'Senza agente';
   const callAgent = w => agentLabel(w.agente_attuale || (practiceByPid[w.pratica_id] || {}).agente_attuale);
   // Colonne fisse della tabella Chiamate [titolo, larghezza px]
-  const CALL_COLS = [['Pratica ID', 112], ['Cognome', 120], ['Nome', 110], ['Tipologia', 130], ['Istituto Finanziario', 150], ['Stato Attuale', 150],
+  const CALL_COLS = [['Pratica ID', 112], ['Cognome', 120], ['Nome', 110], ['Tipologia', 130], ['Istituto Finanziario', 150], ['Importo', 110], ['Stato Attuale', 150],
     ['Segnalata da', 130], ['Note', 200], ['Chiamato', 200], ['Note chiamata', 220], ['Esito', 170]];
   function renderCalls() {
     const el = $('chiamate-content');
@@ -3112,7 +3142,7 @@
               <tbody>${list.map(({ w, stato }) => `
                 <tr data-pid="${esc(w.pratica_id)}" class="${w.called ? 'is-called' : ''}">
                   <td class="ec-col-id">${UI.praticaLink(w.pratica_id)}</td>
-                  ${cell(w.cognome)}${cell(w.nome)}${cell(w.tipologia)}${cell(w.istituto_finanziario)}
+                  ${cell(w.cognome)}${cell(w.nome)}${cell(w.tipologia)}${cell(w.istituto_finanziario)}${importoCell(w)}
                   <td>${UI.statoBadge(esc(stato))}</td>
                   <td title="${esc(by(w))}">${esc(by(w)) || dash}<small class="d-block text-muted">${esc(new Date(w.set_at).toLocaleDateString('it-IT'))}</small></td>
                   <td class="ec-col-wrap ec-calls-note">${callNoteCell(w, '')}</td>
