@@ -960,7 +960,11 @@
   const goPool = tab => (tab === 'da_chiamare' ? navigate('chiamate', null, true) : navigate('pool', tab, true));
 
   // Colleghi visibili in dashboard: tutti per Admin/Top, solo il proprio per un utente semplice
-  const visibleColleagues = () => colleagues.filter(c => c.active && (canSeeAll || c.id === myColleagueId));
+  // Gerarchia: un Top non vede i piani di lavoro (ne' i dati) dei colleghi collegati a un Admin
+  const colHidden = cid => !!cid && !isAdmin && canSeeAll && cid !== myColleagueId
+    && users.some(u => u.colleague_id === cid && u.role === 'admin' && u.status !== 'pending');
+  const targetColleagues = () => colleagues.filter(c => c.active && !colHidden(c.id));
+  const visibleColleagues = () => colleagues.filter(c => c.active && (canSeeAll || c.id === myColleagueId) && !colHidden(c.id));
 
   // Ultimi N giorni (data italiana), ancorati al giorno di oggi a Roma
   function lastDays(n) {
@@ -990,6 +994,7 @@
         const i = idx[r.check_day];
         if (i === undefined) continue;
         const key = ownerKey(r);
+        if (colHidden(key)) continue;
         let s = map.get(key);
         if (!s) {
           const col = colleagues.find(c => c.id === key);
@@ -1043,11 +1048,11 @@
     const byStatus = statsSum(per.field, r => r.status);
 
     // Colleghi attivi sempre presenti (anche a zero), poi eventuali altri con valori
-    const active = colleagues.filter(c => c.active);
+    const active = colleagues.filter(c => c.active && !colHidden(c.id));
     const items = active.map(c => ({ label: c.name, value: byOwner[c.id] || 0 }));
     const known = new Set(active.map(c => c.id));
     for (const [k, v] of Object.entries(byOwner)) {
-      if (known.has(k) || !v) continue;
+      if (known.has(k) || !v || colHidden(k)) continue;
       const col = colleagues.find(c => c.id === k);
       items.push({ label: col ? col.name : userName(k.replace(/^u:/, '')), value: v });
     }
@@ -1147,7 +1152,7 @@
           <table class="table table-vcenter card-table">
             <thead><tr><th>Collega</th><th>Assegnate</th><th>Min</th><th>Max</th><th>Progresso</th></tr></thead>
             <tbody>
-              ${colleagues.filter(c => c.active).map(c => {
+              ${targetColleagues().map(c => {
                 const cnt = counts[c.id] || 0;
                 return `<tr>
                   <td>${UI.colleagueBadge(esc(c.name), c.color_idx)}</td>
@@ -1305,7 +1310,7 @@
   function callBarHtml() {
     if (!canSeeAll) return '';
     const n = callSelPids().length;
-    const opts = colleagues.filter(c => c.active).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+    const opts = targetColleagues().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
     return `
       <div class="card-body py-2 border-bottom d-flex flex-wrap align-items-center gap-2${n ? ' ec-bulk-bar' : ''}" data-call-bar>
         <label class="form-check m-0 d-flex align-items-center gap-1 small text-muted" title="Seleziona tutte le pratiche mostrate">
@@ -2080,13 +2085,14 @@
     if (!el) return;
     if (!dataLoaded) { el.innerHTML = spinner; return; }
     const c = colleagues.find(x => x.id === schedaColleagueId);
-    if (!c) { schedaColleagueId = null; navigate('dashboard'); return; }
+    if (!c || colHidden(c.id)) { schedaColleagueId = null; navigate('dashboard'); return; }
     el.innerHTML = `<div data-scheda-head>${schedaHeadHtml(c)}</div><div data-scheda-plan></div>`;
     mountPlan(el.querySelector('[data-scheda-plan]'), c.id);
   }
 
   function openScheda(colleagueId) {
     if (!canSeeAll) { if (colleagueId === myColleagueId) navigate('mine', null, true); return; }
+    if (colHidden(colleagueId)) return;
     navigate('scheda', colleagueId, true);
   }
   function backToDashboard()       { navigate('dashboard', null, true); }
@@ -2300,7 +2306,7 @@
   function poolAssignHtml(rows) {
     const PAGE = 200;
     const regular = rows.filter(r => !r.sally), sally = rows.filter(r => r.sally);
-    const assignOptions = colleagues.filter(c => c.active).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+    const assignOptions = targetColleagues().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
     _poolGrp = { r: regular.map(r => r.p.id), s: sally.map(r => r.p.id) };
     const poolRow = (r, showAssign) => `
       <tr class="pool-row${poolSel.has(r.p.id) ? ' table-active' : ''}">
@@ -2453,7 +2459,7 @@
   function moveFill(sel) {
     if (sel.dataset.filled) return;
     const cur = sel.closest('[data-colleague]')?.dataset.colleague;
-    sel.insertAdjacentHTML('beforeend', colleagues.filter(c => c.active && c.id !== cur)
+    sel.insertAdjacentHTML('beforeend', targetColleagues().filter(c => c.id !== cur)
       .map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join(''));
     sel.dataset.filled = '1';
   }
@@ -2490,7 +2496,7 @@
     const total = planSelIds(cid).length;
     if (!total) { box.innerHTML = ''; return; }
     if (box.querySelector('.ec-bulk-bar')) { box.querySelector('[data-plan-count-sel]').textContent = `${fmt(total)} selezionate`; return; }
-    const opts = colleagues.filter(c => c.active && c.id !== cid).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+    const opts = targetColleagues().filter(c => c.id !== cid).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
     box.innerHTML = `
       <div class="card-body py-2 border-bottom d-flex flex-wrap align-items-center gap-2 ec-bulk-bar">
         <strong data-plan-count-sel>${fmt(total)} selezionate</strong>
